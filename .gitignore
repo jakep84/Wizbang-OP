@@ -1,0 +1,21 @@
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+*.local
+*.key
+*.pem
+
+# Browser data exports, prospect and cash records
+wizbang-opportunities-*.csv
+wizbang-opportunity-backup-*.json
+
+# Hosting-specific metadata
+.openai/
+.vercel/
+.sites-checkout/
+
+# Development artifacts
+node_modules/
+.DS_Store
+Thumbs.db
