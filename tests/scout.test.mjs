@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {DatabaseSync} from "node:sqlite";
+import {readFileSync} from "node:fs";
+import {cleanCandidate,validateScan,makeWorker} from "../apps/opportunity-engine/server/worker.mjs";
+const example={title:"TypeScript Codebase Review",source:"Public project board",source_url:"https://example.com/project/42?utm_source=abc",category:"Project brief",evidence:"Public project brief requests a bounded codebase review.",rationale:"Diagnostic may fit after confirming scope.",offer:"Technical Diagnostic",budget:"$250 advertised",next_action:"Verify availability and submit through the platform only."};
+test("sanitize candidates and canonicalize URLs",()=>{assert.equal(cleanCandidate(example).source_url,"https://example.com/project/42");assert.throws(()=>cleanCandidate({...example,source_url:"javascript:alert(1)"}));assert.throws(()=>cleanCandidate({...example,evidence:""}));});
+test("bounded scans, canonical duplicate detection, and empty successful scan",()=>{assert.equal(validateScan({run_id:"run-012345",summary:"Reviewed",candidates:[example,{...example,source_url:"https://example.com/project/42"}]}).candidates.length,1);assert.throws(()=>validateScan({run_id:"run-012345",summary:"Reviewed",candidates:Array(9).fill(example)}));assert.equal(validateScan({run_id:"run-123456",summary:"No leads",candidates:[]}).candidates.length,0)});
+test("real SQLite migrations and persisted idempotent inbox writes",async()=>{
+ const sqlite=new DatabaseSync(":memory:");sqlite.exec(readFileSync(new URL("../apps/opportunity-engine/drizzle/0000_inbox.sql",import.meta.url),"utf8"));
+ const wrap=(sql,args=[])=>({bind:(...a)=>wrap(sql,a),first:async()=>sqlite.prepare(sql).get(...args)||null,all:async()=>({results:sqlite.prepare(sql).all(...args)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}),_run:()=>sqlite.prepare(sql).run(...args)});
+ const DB={prepare:sql=>wrap(sql),batch:async queries=>{sqlite.exec("BEGIN");try{const x=queries.map(q=>q._run());sqlite.exec("COMMIT");return x}catch(e){sqlite.exec("ROLLBACK");throw e}}};
+ const app=makeWorker({"/index.html":{body:"<h1>Test</h1>",type:"text/html"}});
+ const post=async(path,body,headers={})=>{const r=await app.fetch(new Request("https://private.example"+path,{method:"POST",headers:{"content-type":"application/json",...headers},body:JSON.stringify(body)}),{DB});return {status:r.status,body:await r.json()}};
+ const get=async()=>await (await app.fetch(new Request("https://private.example/api/inbox"),{DB})).json();
+ const a=await post("/api/scan",{run_id:"run-first-abc",summary:"First scan",candidates:[example]});assert.equal(a.body.run.added,1);
+ const b=await post("/api/scan",{run_id:"run-first-abc",summary:"First scan",candidates:[example]});assert.equal(b.body.duplicateRun,true);
+ const c=await post("/api/scan",{run_id:"run-second-abc",summary:"Second scan",candidates:[example]});assert.equal(c.body.run.added,0);
+ let got=await get();assert.equal(got.records.length,1);assert.equal(got.runs.length,2);
+ const id=got.records[0].id;
+ assert.equal((await post("/api/inbox/status",{id,status:"dismissed"},{origin:"https://private.example"})).status,401);
+ assert.equal((await post("/api/inbox/status",{id,status:"dismissed"},{origin:"https://private.example","oai-authenticated-user-id":"owner"})).body.ok,true);
+ const m=await post("/mcp",{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"get_opportunity_inbox",arguments:{}}});
+ assert.equal(m.body.result.structuredContent.records[0].status,"dismissed");got=await get();assert.equal(got.counts.dismissed,1);
+ assert.equal((await post("/api/scan",{run_id:"cross-origin",summary:"bad",candidates:[]},{origin:"https://evil.example"})).status,403);
+ sqlite.close();
+});

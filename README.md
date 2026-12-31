@@ -2,6 +2,14 @@
 
 Wizbang International's fixed-price software services and internal opportunity management platform.
 
+## Version 1.2: AI Scout
+
+Opportunity Engine now includes a server-backed AI research inbox, source evidence, recommended offer, advertised budget, next step, and scan history. Records remain unqualified until a person reviews and imports them into their pipeline.
+
+The scout writer accepts up to eight public signals per run, deduplicates canonical source URLs, and records each stable run ID once. It never applies for jobs, spends money, sends messages or marks a candidate as qualified. A scheduled ChatGPT task can research public sources and call the private Site's `submit_opportunity_scan` MCP tool. Scope: public project briefs, agency overflow, open bounties, remote or DC/Northern Virginia B2B work matching JavaScript/TypeScript, Python, C#, Unity and automation. Avoid W2-only listings, dubious work, inadequate budgets and paid application channels unless clearly labeled.
+
+The private inbox and research run history are in D1; the established lead pipeline and cash ledger remain browser-local. The Worker requires owner-only production hosting; do not deploy it publicly. No AI API key or paid third-party lead source is configured. Schedule execution depends on ChatGPT task availability and access to the private Site. Public listings can become unavailable; confirm before pursuing.
+
 ## Version 1.1: live discovery
 
 - On-demand discovery of local business directory records through OpenStreetMap's Overpass API, using approximate market centers or manually entered coordinates. No geocoding service is used.
@@ -21,7 +29,7 @@ Existing locally stored leads are retained. Version 1.1 adds an optional `source
 | `apps/rescue-desk` | Public service landing page, fixed-price offers and email inquiry form |
 | `apps/opportunity-engine` | Internal prospect discovery, lead scoring, pipeline, outreach drafting and cash tracking |
 
-Both applications use plain HTML, CSS and JavaScript. No package installation or build step is required.
+The public sales page and browser UI use plain HTML, CSS and JavaScript. The private Engine is deployed as a Cloudflare Worker with D1. The server build has no npm dependencies.
 
 ## Development
 
@@ -47,7 +55,7 @@ Project inquiries are prepared as email drafts addressed to `jake@wizbang.tech`.
 
 ## Deployment
 
-The applications are independent static websites. Use the appropriate application directory as the static publish root. No environment variables are necessary for the current implementation.
+The Rescue Desk remains static. The Opportunity Engine production build embeds its HTML/JS assets into a Worker. On Sites, retain the owner-private project, declare D1 binding `DB` and capability `mcp`, apply the SQL migration under `apps/opportunity-engine/drizzle`, and bundle using `node apps/opportunity-engine/server/build.mjs <output-worker-path>`. A static local preview supports the existing browser pipeline but not the cloud research inbox. No external API credentials are required.
 
 - Main business domain: `wizbang.tech` (custom-domain verification is managed separately).
 - [Rescue Desk](https://wizbang-rescue-desk.fullshrew257.chatgpt.site)
@@ -59,16 +67,16 @@ The deployments linked above are managed separately from this GitHub repository.
 
 The Opportunity Engine is intended for authorized internal users. It has no application-layer authentication: production hosting **must enforce access control**. Do not publish the internal app as an unrestricted public website.
 
-Opportunity and ledger data are stored locally in the browser, not in this repository or a shared database. The built-in sample records are illustrative and excluded from real pipeline metrics. Export backups regularly and keep prospect records and financial exports private.
+Pipeline and ledger data are stored locally in the browser, not in this repository or a shared database. The built-in sample records are illustrative and excluded from real pipeline metrics. Export backups regularly and keep prospect records and financial exports private.
 
 Opportunity discovery uses manual, on-demand public API requests and search/verification links; it does not scrape websites or send messages. Outreach drafts require human review and sending.
 
 ## Tests
 
-Run the discovery query, parsing, qualification and deduplication unit tests with Node.js:
+Run discovery and server integration tests with Node.js 24 (built-in SQLite):
 
 ```bash
-node --test tests/discovery.test.cjs
+node --test tests/*.test.*
 ```
 
 ## Contact

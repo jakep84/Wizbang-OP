@@ -1,0 +1,11 @@
+import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
+import { resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
+const target=resolve(process.argv[2]||resolve(root,"dist/server/index.js"));
+const assets={};
+for(const name of ["index.html","business-core.js","discovery-core.js","engine.js","discovery-ui.js","scout-ui.js"])assets["/"+name]={body:await readFile(resolve(root,name),"utf8"),type:name.endsWith(".html")?"text/html; charset=utf-8":"application/javascript; charset=utf-8"};
+const worker=await readFile(resolve(root,"server/worker.mjs"),"utf8");
+await mkdir(dirname(target),{recursive:true});await writeFile(target,worker+"\nconst assets="+JSON.stringify(assets)+";\nexport default makeWorker(assets);\n");
+const built=await import("data:text/javascript;base64,"+Buffer.from(await readFile(target)).toString("base64"));if(typeof built.default.fetch!=="function")throw Error("Invalid Worker");
+console.log("Built and validated "+target);
