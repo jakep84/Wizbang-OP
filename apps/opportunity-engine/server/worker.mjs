@@ -1,3 +1,4 @@
+import { validateAssessmentBatch, createIntelligence, batchAssessmentSchema } from "./intelligence.mjs";
 /* Site owner-private boundary is provided by Sites. No external API keys, no outgoing messages. */
 const OFFER=["Technical Diagnostic","Software Rescue","Business Automation","Other"];
 const CAT=["Project brief","Agency partnership","Bounty","Business need","Contract signal"];
@@ -34,18 +35,39 @@ async function scan(db,payload){
   const run=await db.prepare("SELECT * FROM scan_runs WHERE id=?").bind(s.id).first();
   return {ok:true,run};
 }
+async function assess(db,payload){
+  const batch=validateAssessmentBatch(payload,normalizeUrl);
+  const old=await db.prepare("SELECT id,ran_at,summary,assessment_count FROM intelligence_runs WHERE id=?").bind(batch.id).first();
+  if(old)return {ok:true,duplicateRun:true,run:old};
+  // Reject the whole batch if any target ID is missing. Assessments never create leads or alter pipeline status.
+  const targets=await Promise.all(batch.assessments.map(a=>db.prepare("SELECT id FROM opportunity_inbox WHERE id=?").bind(a.id).first()));
+  if(targets.some(t=>!t))throw Error("An assessment references an unknown opportunity. Reload inbox.");
+  const now=new Date().toISOString(),token=crypto.randomUUID();
+  const run=db.prepare("INSERT INTO intelligence_runs (id,ran_at,summary,assessment_count,write_token) VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING").bind(batch.id,now,batch.summary,batch.assessments.length,token);
+  // Guard writes with this batch's unique token: simultaneous duplicate run IDs cannot overwrite.
+  const writes=batch.assessments.map(a=>db.prepare("INSERT INTO intelligence_assessments (opportunity_id,assessment_json,assessed_at,assessment_run_id) SELECT ?,?,?,? WHERE EXISTS (SELECT 1 FROM intelligence_runs WHERE id=? AND write_token=?) ON CONFLICT(opportunity_id) DO UPDATE SET assessment_json=excluded.assessment_json,assessed_at=excluded.assessed_at,assessment_run_id=excluded.assessment_run_id WHERE assessed_at<=excluded.assessed_at").bind(a.id,JSON.stringify(a),now,batch.id,batch.id,token));
+  await db.batch([run,...writes]);
+  return {ok:true,run:await db.prepare("SELECT id,ran_at,summary,assessment_count FROM intelligence_runs WHERE id=?").bind(batch.id).first()};
+}
 async function inbox(db){
-  const [records,runs,counts]=await Promise.all([
-    db.prepare("SELECT * FROM opportunity_inbox ORDER BY CASE status WHEN 'new' THEN 0 WHEN 'imported' THEN 1 ELSE 2 END,last_seen DESC LIMIT 160").all(),
+  const [records,runs,counts,analysisRuns]=await Promise.all([
+    db.prepare("SELECT o.*,a.assessment_json,a.assessed_at FROM opportunity_inbox o LEFT JOIN intelligence_assessments a ON o.id=a.opportunity_id ORDER BY CASE o.status WHEN 'new' THEN 0 WHEN 'imported' THEN 1 ELSE 2 END,o.last_seen DESC LIMIT 500").all(),
     db.prepare("SELECT * FROM scan_runs ORDER BY ran_at DESC LIMIT 15").all(),
-    db.prepare("SELECT status,COUNT(*) AS count FROM opportunity_inbox GROUP BY status").all()
+    db.prepare("SELECT status,COUNT(*) AS count FROM opportunity_inbox GROUP BY status").all(),
+    db.prepare("SELECT id,ran_at,summary,assessment_count FROM intelligence_runs ORDER BY ran_at DESC LIMIT 15").all()
   ]);
-  return {records:records.results||[],runs:runs.results||[],counts:Object.fromEntries((counts.results||[]).map(x=>[x.status,x.count])),limit:160};
+  const ranked=createIntelligence(records.results||[]);
+  return {...ranked,runs:runs.results||[],analysis_runs:analysisRuns.results||[],counts:Object.fromEntries((counts.results||[]).map(x=>[x.status,x.count])),limit:500};
+}
+async function intelligenceView(db){
+  const all=await inbox(db), map=new Map(all.records.map(r=>[r.id,r])), intel=all.intelligence;
+  const select=ids=>ids.map(id=>map.get(id)).filter(Boolean);
+  return {version:intel.version,computed_at:intel.computed_at,counts:intel.counts,shortlist:select(intel.shortlist),verification_queue:select(intel.verification_queue),assessment_queue:select(intel.assessment_queue),analysis_runs:all.analysis_runs.slice(0,5),limit:all.limit,total_new:all.counts.new||0,ranked_new:all.records.filter(r=>r.status==="new").length,weights:intel.weights,threshold:intel.threshold};
 }
 const candidateSchema={type:"object",additionalProperties:false,required:["title","source_url","source","category","evidence","rationale","offer","budget","next_action"],properties:{
   title:{type:"string"},source_url:{type:"string",description:"Exact public HTTPS source URL directly supporting this signal."},source:{type:"string"},category:{type:"string",enum:CAT},evidence:{type:"string",description:"Paraphrased factual evidence from the public source. Include uncertainty. Never invent demand."},rationale:{type:"string",description:"Why Wizbang might fit; scope, competition and budget caveats."},offer:{type:"string",enum:OFFER},budget:{type:"string",description:"Actual advertised budget or 'Not stated'. Never confuse with Wizbang offer price."},next_action:{type:"string",description:"Human review step or legitimate submission channel; never auto-send."}}};
 const scanSchema={type:"object",additionalProperties:false,required:["run_id","summary","candidates"],properties:{run_id:{type:"string",description:"Unique stable run identifier, 8–100 letters/numbers/_/-"},summary:{type:"string"},candidates:{type:"array",maxItems:MAX,items:candidateSchema}}};
-const tools=[{name:"get_opportunity_inbox",description:"Read the private Wizbang prospect inbox, recent scan history and status counts. No writes.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},{name:"submit_opportunity_scan",description:"Persist researched public opportunity signals and a scan summary in the private Wizbang inbox. Idempotent run ID and deduplicated public source URLs. No outreach, bids, spending or qualification.",inputSchema:scanSchema,annotations:{readOnlyHint:false,idempotentHint:true,destructiveHint:false,openWorldHint:false}}];
+const tools=[{name:"get_opportunity_inbox",description:"Read the private Wizbang prospect inbox, recent scan history and status counts. No writes.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},{name:"submit_opportunity_scan",description:"Persist researched public opportunity signals and a scan summary in the private Wizbang inbox. Idempotent run ID and deduplicated public source URLs. No outreach, bids, spending or qualification.",inputSchema:scanSchema,annotations:{readOnlyHint:false,idempotentHint:true,destructiveHint:false,openWorldHint:false}},{name:"get_opportunity_intelligence",description:"Read compact daily shortlist, verification queue and pending or stale opportunities for the AI analyst. No writes.",inputSchema:{type:"object",properties:{},additionalProperties:false},annotations:{readOnlyHint:true}},{name:"submit_opportunity_assessments",description:"Write AI source-grounded assessments for existing private Wizbang inbox opportunities. Server computes scores, exclusion reasons and top five. No messages, applications, purchases, automatic qualification or lead deletion.",inputSchema:batchAssessmentSchema,annotations:{readOnlyHint:false,idempotentHint:true,destructiveHint:false,openWorldHint:false}}];
 async function readBody(req){const raw=await req.text();if(raw.length>100000)throw Error("Request too large.");return JSON.parse(raw)}
 const rpc=(id,result)=>json({jsonrpc:"2.0",id,result});
 async function mcp(req,db){
@@ -53,14 +75,14 @@ async function mcp(req,db){
   if(!r||r.jsonrpc!=="2.0")return json({jsonrpc:"2.0",id:r?.id??null,error:{code:-32600,message:"Invalid request"}},400);
   const id=r.id??null;
   if(r.method==="server/discover")return rpc(id,{supportedVersions:["2026-07-28"],capabilities:{tools:{}}});
-  if(r.method==="initialize")return rpc(id,{protocolVersion:r.params?.protocolVersion||"2025-03-26",capabilities:{tools:{}},serverInfo:{name:"Wizbang Opportunity Engine",version:"1.2.0"}});
+  if(r.method==="initialize")return rpc(id,{protocolVersion:r.params?.protocolVersion||"2025-03-26",capabilities:{tools:{}},serverInfo:{name:"Wizbang Opportunity Engine",version:"1.3.0"}});
   if(r.method.startsWith("notifications/"))return new Response(null,{status:202});
   if(r.method==="ping")return rpc(id,{});
   if(r.method==="tools/list")return rpc(id,{tools});
   if(r.method==="tools/call"){
     try{
       const name=r.params?.name,args=r.params?.arguments||{};
-      const result=name==="get_opportunity_inbox"?await inbox(db):name==="submit_opportunity_scan"?await scan(db,args):null;
+      const result=name==="get_opportunity_inbox"?await inbox(db):name==="submit_opportunity_scan"?await scan(db,args):name==="submit_opportunity_assessments"?await assess(db,args):name==="get_opportunity_intelligence"?await intelligenceView(db):null;
       if(!result)throw Error("Unknown tool.");
       return rpc(id,{content:[{type:"text",text:JSON.stringify(result)}],structuredContent:result});
     }catch(e){return rpc(id,{isError:true,content:[{type:"text",text:String(e.message||e).slice(0,500)}]})}
@@ -73,8 +95,10 @@ export function makeWorker(assets){
     try{
       if(p==="/mcp"){if(req.method!=="POST")return new Response(null,{status:405,headers:{Allow:"POST"}});return await mcp(req,env.DB)}
       if(p==="/api/inbox"&&req.method==="GET")return json(await inbox(env.DB));
+      if(p==="/api/intelligence"&&req.method==="GET")return json(await intelligenceView(env.DB));
       // This server is deployed only behind verified owner-private Sites access.
       if(p==="/api/scan"&&req.method==="POST"){const origin=req.headers.get("origin");if(origin&&origin!==u.origin)return json({error:"Origin not permitted."},403);if(!req.headers.get("content-type")?.includes("application/json"))return json({error:"JSON required."},415);return json(await scan(env.DB,await readBody(req)));}
+      if(p==="/api/intelligence/assessments"&&req.method==="POST"){const origin=req.headers.get("origin");if(origin&&origin!==u.origin)return json({error:"Origin not permitted."},403);if(!req.headers.get("content-type")?.includes("application/json"))return json({error:"JSON required."},415);return json(await assess(env.DB,await readBody(req)));}
       if(p==="/api/inbox/status"&&req.method==="POST"){
         if(!req.headers.get("oai-authenticated-user-id"))return json({error:"Sign in to update status."},401);
         if(req.headers.get("origin")!==u.origin)return json({error:"Origin not permitted."},403);

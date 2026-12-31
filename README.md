@@ -2,6 +2,14 @@
 
 Wizbang International's fixed-price software services and internal opportunity management platform.
 
+## Version 1.3: Opportunity Intelligence
+
+The existing scout now has a source-grounded analyst system. It stores a separate AI assessment without overwriting original scout observations or changing qualification status. The server computes weighted scores: buyer demand 25%, technical fit 20%, revenue 20%, speed to payment 15%, competitive position 10%, and acquisition/delivery cost 10%. Ratings range from 0–5 (or -1 for unknown); unknown contributes no points. Scores are prioritization estimates, not probabilities or booked revenue.
+
+Hard exclusions remove opportunities with supported closure/expired deadlines, paid acquisition, scope mismatch, material concerns, or documented nonviable economics from the shortlist. No records are automatically dismissed or deleted. A score >=60, at least 70% weighted coverage, directly reviewed current source, confirmed open availability, bounded scope, free acquisition, sufficient demand/fit/commercial viability and no observed material risk are needed for the top-five review queue. Assessments older than 72 hours require refresh. The verification queue prioritizes real deadlines within seven days, then score; empty shortlists intentionally remain empty. The server ranks the latest 500 records, with a visible coverage note if the inbox exceeds this.
+
+New private endpoints: GET `/api/intelligence` (compact queues) and POST `/api/intelligence/assessments` (1–8 assessments, stable idempotent run ID). Equivalent MCP tools are `get_opportunity_intelligence` and `submit_opportunity_assessments`. Existing scan and inbox interfaces remain compatible. The additive migration `0001_intelligence.sql` preserves all v1.2 records. The existing scheduled Scout task can perform AI reassessment with free public research and persist the results, with no paid AI API. See [analyst workflow](apps/opportunity-engine/server/analyst-workflow.md).
+
 ## Version 1.2: AI Scout
 
 Opportunity Engine now includes a server-backed AI research inbox, source evidence, recommended offer, advertised budget, next step, and scan history. Records remain unqualified until a person reviews and imports them into their pipeline.

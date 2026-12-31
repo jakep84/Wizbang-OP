@@ -8,6 +8,7 @@ test("sanitize candidates and canonicalize URLs",()=>{assert.equal(cleanCandidat
 test("bounded scans, canonical duplicate detection, and empty successful scan",()=>{assert.equal(validateScan({run_id:"run-012345",summary:"Reviewed",candidates:[example,{...example,source_url:"https://example.com/project/42"}]}).candidates.length,1);assert.throws(()=>validateScan({run_id:"run-012345",summary:"Reviewed",candidates:Array(9).fill(example)}));assert.equal(validateScan({run_id:"run-123456",summary:"No leads",candidates:[]}).candidates.length,0)});
 test("real SQLite migrations and persisted idempotent inbox writes",async()=>{
  const sqlite=new DatabaseSync(":memory:");sqlite.exec(readFileSync(new URL("../apps/opportunity-engine/drizzle/0000_inbox.sql",import.meta.url),"utf8"));
+ sqlite.exec(readFileSync(new URL("../apps/opportunity-engine/drizzle/0001_intelligence.sql",import.meta.url),"utf8"));
  const wrap=(sql,args=[])=>({bind:(...a)=>wrap(sql,a),first:async()=>sqlite.prepare(sql).get(...args)||null,all:async()=>({results:sqlite.prepare(sql).all(...args)}),run:async()=>({meta:{changes:Number(sqlite.prepare(sql).run(...args).changes)}}),_run:()=>sqlite.prepare(sql).run(...args)});
  const DB={prepare:sql=>wrap(sql),batch:async queries=>{sqlite.exec("BEGIN");try{const x=queries.map(q=>q._run());sqlite.exec("COMMIT");return x}catch(e){sqlite.exec("ROLLBACK");throw e}}};
  const app=makeWorker({"/index.html":{body:"<h1>Test</h1>",type:"text/html"}});
@@ -18,10 +19,21 @@ test("real SQLite migrations and persisted idempotent inbox writes",async()=>{
  const c=await post("/api/scan",{run_id:"run-second-abc",summary:"Second scan",candidates:[example]});assert.equal(c.body.run.added,0);
  let got=await get();assert.equal(got.records.length,1);assert.equal(got.runs.length,2);
  const id=got.records[0].id;
+ assert.equal(got.records[0].intelligence.score,null);
+ const rating={rating:4,reason:"Public source supports a strong match."};
+ const assessment={id,source_access:"direct",availability:"open",scope:"bounded",acquisition:"free",risk:"none_observed",evidence_url:example.source_url,evidence_summary:"Public source explicitly accepts a bounded paid review.",risk_reason:"No specific concern observed; verify independently.",deadline_at:"",next_action:"Verify project terms and prepare a human-reviewed proposal.",ratings:Object.fromEntries(["demand","fit","revenue","speed","competition","cost"].map(k=>[k,rating]))};
+ const batch={run_id:"intel-first-abc",summary:"Initial assessment",assessments:[assessment]};
+ const a1=await post("/api/intelligence/assessments",batch);assert.equal(a1.status,200);assert.equal(a1.body.run.assessment_count,1);
+ const a2=await post("/api/intelligence/assessments",{...batch,assessments:[{...assessment,scope:"mismatch"}]});assert.equal(a2.body.duplicateRun,true);
+ got=await get();assert.equal(got.records[0].intelligence.score,80);assert.equal(got.records[0].intelligence.verdict,"review");assert.deepEqual(got.intelligence.shortlist,[id]);assert.equal(got.analysis_runs.length,1);
+ assert.equal((await post("/api/intelligence/assessments",{...batch,run_id:"intel-cross-origin"},{origin:"https://evil.example"})).status,403);
+ const invalid=await post("/mcp",{jsonrpc:"2.0",id:2,method:"tools/call",params:{name:"submit_opportunity_assessments",arguments:{...batch,run_id:"intel-unknown-id",assessments:[{...assessment,id:"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}]}}});
+ assert.equal(invalid.body.result.isError,true);
+ assert.equal((await get()).analysis_runs.length,1);
  assert.equal((await post("/api/inbox/status",{id,status:"dismissed"},{origin:"https://private.example"})).status,401);
  assert.equal((await post("/api/inbox/status",{id,status:"dismissed"},{origin:"https://private.example","oai-authenticated-user-id":"owner"})).body.ok,true);
  const m=await post("/mcp",{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"get_opportunity_inbox",arguments:{}}});
- assert.equal(m.body.result.structuredContent.records[0].status,"dismissed");got=await get();assert.equal(got.counts.dismissed,1);
+ assert.equal(m.body.result.structuredContent.records[0].status,"dismissed");assert.equal(m.body.result.structuredContent.intelligence.shortlist.length,0);got=await get();assert.equal(got.counts.dismissed,1);
  assert.equal((await post("/api/scan",{run_id:"cross-origin",summary:"bad",candidates:[]},{origin:"https://evil.example"})).status,403);
  sqlite.close();
 });
